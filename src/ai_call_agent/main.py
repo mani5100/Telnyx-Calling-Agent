@@ -138,6 +138,19 @@ def _safe_transcription_start(ccid: str, next_stage: str) -> None:
         logger.error(f"transcription_start error: {exc}")
 
 
+def _safe_transcription_stop(ccid: str) -> None:
+    try:
+        resp = _telnyx_post(ccid, "transcription_stop", {"command_id": str(uuid.uuid4())})
+        if resp.status_code == 404:
+            logger.info("transcription_stop 404 — call already ended, skipping")
+        elif resp.status_code not in (200, 201):
+            logger.error(f"transcription_stop error {resp.status_code}: {resp.text}")
+        else:
+            logger.info("transcription_stop OK")
+    except Exception as exc:
+        logger.error(f"transcription_stop error: {exc}")
+
+
 async def _delayed_record_stop(ccid: str) -> None:
     """Wait RECORD_DURATION seconds then explicitly stop recording so
     call.recording.saved fires mid-call and the flow continues."""
@@ -152,6 +165,7 @@ async def _delayed_record_stop(ccid: str) -> None:
             logger.info("record_stop OK — waiting for call.recording.saved")
     except Exception as exc:
         logger.error(f"record_stop error: {exc}")
+    _safe_transcription_stop(ccid)
 
 
 # ---------------------------------------------------------------------------
