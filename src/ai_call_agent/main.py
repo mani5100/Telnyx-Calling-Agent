@@ -156,6 +156,13 @@ def _safe_transcription_stop(ccid: str) -> None:
         logger.error(f"transcription_stop error: {exc}")
 
 
+async def _delayed_hangup(ccid: str) -> None:
+    """Wait briefly after Q2 recording saved so Deepgram can deliver the
+    final transcription event before the call is torn down."""
+    await asyncio.sleep(2)
+    _safe_hangup(ccid)
+
+
 async def _delayed_record_stop(ccid: str) -> None:
     """Wait RECORD_DURATION seconds then explicitly stop recording so
     call.recording.saved fires mid-call and the flow continues."""
@@ -210,7 +217,7 @@ async def webhook(request: Request):
             _safe_playback_start(ccid, QUESTION2_URL, "Q2_PLAYING")
         elif stage == "Q2_RECORDING":
             logger.info(f"Q2 recording saved. recording_id: {payload.get('recording_id')}")
-            _safe_hangup(ccid)
+            asyncio.create_task(_delayed_hangup(ccid))
         else:
             logger.info(f"call.recording.saved in unexpected stage: {stage!r}")
 
