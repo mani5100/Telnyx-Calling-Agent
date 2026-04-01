@@ -205,13 +205,9 @@ async def webhook(request: Request):
     elif event_type == "call.recording.saved":
         if stage == "Q1_RECORDING":
             logger.info(f"Q1 recording saved. recording_id: {payload.get('recording_id')}")
-            if "Q1_RECORDING" not in _transcript_received.get(ccid, set()):
-                logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid} — no is_final received for Q1 window")
             _safe_playback_start(ccid, QUESTION2_URL, "Q2_PLAYING")
         elif stage == "Q2_RECORDING":
             logger.info(f"Q2 recording saved. recording_id: {payload.get('recording_id')}")
-            if "Q2_RECORDING" not in _transcript_received.get(ccid, set()):
-                logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid} — no is_final received for Q2 window")
             _safe_hangup(ccid)
         else:
             logger.info(f"call.recording.saved in unexpected stage: {stage!r}")
@@ -233,7 +229,11 @@ async def webhook(request: Request):
 
     elif event_type == "call.hangup":
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
-        _transcript_received.pop(ccid, None)
+        received = _transcript_received.pop(ccid, set())
+        if "Q1_RECORDING" not in received:
+            logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid} — no is_final received for Q1 window")
+        if "Q2_RECORDING" not in received:
+            logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid} — no is_final received for Q2 window")
 
     else:
         logger.info(f"Unhandled event: {event_type}")
