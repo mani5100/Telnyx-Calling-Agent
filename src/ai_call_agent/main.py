@@ -22,6 +22,9 @@ QUESTION2_URL = os.environ["QUESTION2_URL"]
 TELNYX_BASE = "https://api.telnyx.com/v2"
 RECORD_DURATION = 5  # seconds per answer recording
 
+# Tracks which (call_control_id, stage) pairs have received a final transcript
+_transcript_received: dict[str, set[str]] = {}
+
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
@@ -202,15 +205,35 @@ async def webhook(request: Request):
     elif event_type == "call.recording.saved":
         if stage == "Q1_RECORDING":
             logger.info(f"Q1 recording saved. recording_id: {payload.get('recording_id')}")
+            if "Q1_RECORDING" not in _transcript_received.get(ccid, set()):
+                logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid} — no is_final received for Q1 window")
             _safe_playback_start(ccid, QUESTION2_URL, "Q2_PLAYING")
         elif stage == "Q2_RECORDING":
             logger.info(f"Q2 recording saved. recording_id: {payload.get('recording_id')}")
+            if "Q2_RECORDING" not in _transcript_received.get(ccid, set()):
+                logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid} — no is_final received for Q2 window")
             _safe_hangup(ccid)
         else:
             logger.info(f"call.recording.saved in unexpected stage: {stage!r}")
 
+    elif event_type == "call.transcription":
+        transcript = payload.get("transcription_data", {}).get("transcript", "")
+        is_final = payload.get("transcription_data", {}).get("is_final", False)
+        if not is_final:
+            return JSONResponse({"status": "ok"})
+        if stage == "Q1_RECORDING":
+            label = "Q1"
+        elif stage == "Q2_RECORDING":
+            label = "Q2"
+        else:
+            logger.warning(f"call.transcription in unexpected stage: {stage!r}, transcript: {transcript!r}")
+            return JSONResponse({"status": "ok"})
+        logger.info(f"TRANSCRIPT [{label}] ccid={ccid} | {transcript}")
+        _transcript_received.setdefault(ccid, set()).add(stage)
+
     elif event_type == "call.hangup":
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
+        _transcript_received.pop(ccid, None)
 
     else:
         logger.info(f"Unhandled event: {event_type}")
