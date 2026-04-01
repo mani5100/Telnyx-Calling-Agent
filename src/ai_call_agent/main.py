@@ -168,7 +168,6 @@ async def _delayed_record_stop(ccid: str) -> None:
             logger.info("record_stop OK — waiting for call.recording.saved")
     except Exception as exc:
         logger.error(f"record_stop error: {exc}")
-    _safe_transcription_stop(ccid)
 
 
 # ---------------------------------------------------------------------------
