@@ -22,10 +22,8 @@ QUESTION2_URL = os.environ["QUESTION2_URL"]
 TELNYX_BASE = "https://api.telnyx.com/v2"
 RECORD_DURATION = 5  # seconds per answer recording
 
-# Tracks which (call_control_id, stage) pairs have received a final transcript
+# Tracks which (call_control_id, stage) pairs have received a transcript
 _transcript_received: dict[str, set[str]] = {}
-# Tracks the active recording stage per call for labeling transcription events
-_call_stage: dict[str, str] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -104,6 +102,9 @@ def _safe_record_start(ccid: str, next_stage: str) -> None:
         body = {
             "format": "mp3",
             "channels": "single",
+            "transcription": True,
+            "transcription_engine": "deepgram/nova-3",
+            "transcription_language": "en-US",
             "client_state": encode_state(next_stage),
             "command_id": str(uuid.uuid4()),
         }
@@ -121,44 +122,9 @@ def _safe_record_start(ccid: str, next_stage: str) -> None:
         logger.error(f"record_start error: {exc}")
 
 
-def _safe_transcription_start(ccid: str, next_stage: str) -> None:
-    try:
-        body = {
-            "transcription_engine": "Deepgram",
-            "transcription_tracks": "inbound",
-            "language": "en-US",
-            "client_state": encode_state(next_stage),
-            "command_id": str(uuid.uuid4()),
-        }
-        resp = _telnyx_post(ccid, "transcription_start", body)
-        if resp.status_code == 404:
-            logger.warning("transcription_start 404 — call already ended")
-        elif resp.status_code == 422:
-            logger.error(f"transcription_start 422: {resp.text}")
-        elif resp.status_code not in (200, 201):
-            logger.error(f"transcription_start error {resp.status_code}: {resp.text}")
-        else:
-            logger.info(f"transcription_start OK → stage={next_stage}")
-    except Exception as exc:
-        logger.error(f"transcription_start error: {exc}")
-
-
-def _safe_transcription_stop(ccid: str) -> None:
-    try:
-        resp = _telnyx_post(ccid, "transcription_stop", {"command_id": str(uuid.uuid4())})
-        if resp.status_code == 404:
-            logger.info("transcription_stop 404 — call already ended, skipping")
-        elif resp.status_code not in (200, 201):
-            logger.error(f"transcription_stop error {resp.status_code}: {resp.text}")
-        else:
-            logger.info("transcription_stop OK")
-    except Exception as exc:
-        logger.error(f"transcription_stop error: {exc}")
-
-
 async def _delayed_hangup(ccid: str) -> None:
-    """Wait after Q2 recording saved so Deepgram can deliver the
-    final transcription event before the call is torn down."""
+    """Wait after Q2 recording saved so post-call transcription webhook
+    can be delivered before the call is torn down."""
     await asyncio.sleep(5)
     _safe_hangup(ccid)
 
@@ -196,16 +162,13 @@ async def webhook(request: Request):
         logger.info("call.initiated received")
 
     elif event_type == "call.answered":
-        _safe_transcription_start(ccid, "TRANSCRIBING")
         _safe_playback_start(ccid, QUESTION1_URL, "Q1_PLAYING")
 
     elif event_type == "call.playback.ended":
         if stage == "Q1_PLAYING":
-            _call_stage[ccid] = "Q1_RECORDING"
             _safe_record_start(ccid, "Q1_RECORDING")
             asyncio.create_task(_delayed_record_stop(ccid))
         elif stage == "Q2_PLAYING":
-            _call_stage[ccid] = "Q2_RECORDING"
             _safe_record_start(ccid, "Q2_RECORDING")
             asyncio.create_task(_delayed_record_stop(ccid))
         else:
@@ -221,30 +184,26 @@ async def webhook(request: Request):
         else:
             logger.info(f"call.recording.saved in unexpected stage: {stage!r}")
 
-    elif event_type == "call.transcription":
-        transcript = payload.get("transcription_data", {}).get("transcript", "")
-        is_final = payload.get("transcription_data", {}).get("is_final", False)
-        if not is_final:
-            return JSONResponse({"status": "ok"})
-        active_stage = _call_stage.get(ccid, "")
-        if active_stage == "Q1_RECORDING":
+    elif event_type == "call.recording.transcription.saved":
+        transcription_text = payload.get("transcription_text", "")
+        recording_id = payload.get("recording_id", "")
+        if stage == "Q1_RECORDING":
             label = "Q1"
-        elif active_stage == "Q2_RECORDING":
+        elif stage == "Q2_RECORDING":
             label = "Q2"
         else:
-            logger.warning(f"call.transcription outside recording window: active_stage={active_stage!r}, transcript: {transcript!r}")
+            logger.warning(f"call.recording.transcription.saved in unexpected stage: {stage!r}")
             return JSONResponse({"status": "ok"})
-        logger.info(f"TRANSCRIPT [{label}] ccid={ccid} | {transcript}")
-        _transcript_received.setdefault(ccid, set()).add(active_stage)
+        logger.info(f"TRANSCRIPT [{label}] recording_id={recording_id} | {transcription_text}")
+        _transcript_received.setdefault(ccid, set()).add(stage)
 
     elif event_type == "call.hangup":
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
-        _call_stage.pop(ccid, None)
         received = _transcript_received.pop(ccid, set())
         if "Q1_RECORDING" not in received:
-            logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid} — no is_final received for Q1 window")
+            logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid}")
         if "Q2_RECORDING" not in received:
-            logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid} — no is_final received for Q2 window")
+            logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid}")
 
     else:
         logger.info(f"Unhandled event: {event_type}")
