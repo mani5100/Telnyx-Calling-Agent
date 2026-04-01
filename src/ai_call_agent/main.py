@@ -24,6 +24,8 @@ RECORD_DURATION = 5  # seconds per answer recording
 
 # Tracks which (call_control_id, stage) pairs have received a final transcript
 _transcript_received: dict[str, set[str]] = {}
+# Tracks the active recording stage per call for labeling transcription events
+_call_stage: dict[str, str] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -187,16 +189,17 @@ async def webhook(request: Request):
         logger.info("call.initiated received")
 
     elif event_type == "call.answered":
+        _safe_transcription_start(ccid, "TRANSCRIBING")
         _safe_playback_start(ccid, QUESTION1_URL, "Q1_PLAYING")
 
     elif event_type == "call.playback.ended":
         if stage == "Q1_PLAYING":
+            _call_stage[ccid] = "Q1_RECORDING"
             _safe_record_start(ccid, "Q1_RECORDING")
-            _safe_transcription_start(ccid, "Q1_RECORDING")
             asyncio.create_task(_delayed_record_stop(ccid))
         elif stage == "Q2_PLAYING":
+            _call_stage[ccid] = "Q2_RECORDING"
             _safe_record_start(ccid, "Q2_RECORDING")
-            _safe_transcription_start(ccid, "Q2_RECORDING")
             asyncio.create_task(_delayed_record_stop(ccid))
         else:
             logger.info(f"call.playback.ended in unexpected stage: {stage!r}")
@@ -216,18 +219,20 @@ async def webhook(request: Request):
         is_final = payload.get("transcription_data", {}).get("is_final", False)
         if not is_final:
             return JSONResponse({"status": "ok"})
-        if stage == "Q1_RECORDING":
+        active_stage = _call_stage.get(ccid, "")
+        if active_stage == "Q1_RECORDING":
             label = "Q1"
-        elif stage == "Q2_RECORDING":
+        elif active_stage == "Q2_RECORDING":
             label = "Q2"
         else:
-            logger.warning(f"call.transcription in unexpected stage: {stage!r}, transcript: {transcript!r}")
+            logger.warning(f"call.transcription outside recording window: active_stage={active_stage!r}, transcript: {transcript!r}")
             return JSONResponse({"status": "ok"})
         logger.info(f"TRANSCRIPT [{label}] ccid={ccid} | {transcript}")
-        _transcript_received.setdefault(ccid, set()).add(stage)
+        _transcript_received.setdefault(ccid, set()).add(active_stage)
 
     elif event_type == "call.hangup":
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
+        _call_stage.pop(ccid, None)
         received = _transcript_received.pop(ccid, set())
         if "Q1_RECORDING" not in received:
             logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid} — no is_final received for Q1 window")
