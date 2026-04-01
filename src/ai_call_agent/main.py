@@ -157,9 +157,9 @@ def _safe_transcription_stop(ccid: str) -> None:
 
 
 async def _delayed_hangup(ccid: str) -> None:
-    """Wait briefly after Q2 recording saved so Deepgram can deliver the
+    """Wait after Q2 recording saved so Deepgram can deliver the
     final transcription event before the call is torn down."""
-    await asyncio.sleep(2)
+    await asyncio.sleep(5)
     _safe_hangup(ccid)
 
 
