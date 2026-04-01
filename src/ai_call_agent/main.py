@@ -1,13 +1,14 @@
+import asyncio
 import os
 import base64
 import json
 import uuid
 import logging
 
+import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from telnyx import Telnyx
 
 # ---------------------------------------------------------------------------
 # Startup
@@ -18,7 +19,8 @@ TELNYX_API_KEY = os.environ["TELNYX_API_KEY"]
 QUESTION1_URL = os.environ["QUESTION1_URL"]
 QUESTION2_URL = os.environ["QUESTION2_URL"]
 
-client = Telnyx(api_key=TELNYX_API_KEY)
+TELNYX_BASE = "https://api.telnyx.com/v2"
+RECORD_DURATION = 5  # seconds per answer recording
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -47,58 +49,109 @@ def decode_state(client_state_b64: str | None) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Telnyx command helpers (with unified error handling)
+# Telnyx REST helpers (direct httpx — SDK 4.88.1 does not expose action methods)
 # ---------------------------------------------------------------------------
 
+def _telnyx_post(ccid: str, action: str, body: dict) -> httpx.Response:
+    url = f"{TELNYX_BASE}/calls/{ccid}/actions/{action}"
+    headers = {
+        "Authorization": f"Bearer {TELNYX_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    return httpx.post(url, json=body, headers=headers, timeout=10)
+
+
 def _safe_hangup(ccid: str) -> None:
-    """Issue a hangup, swallowing all errors."""
     try:
-        client.calls.hangup(
-            call_control_id=ccid,
-            command_id=str(uuid.uuid4()),
-        )
+        resp = _telnyx_post(ccid, "hangup", {"command_id": str(uuid.uuid4())})
+        if resp.status_code not in (200, 201):
+            logger.error(f"Hangup error {resp.status_code}: {resp.text}")
     except Exception as exc:
         logger.error(f"Hangup error: {exc}")
 
 
 def _safe_playback_start(ccid: str, audio_url: str, next_stage: str) -> None:
     try:
-        client.calls.playback_start(
-            call_control_id=ccid,
-            audio_url=audio_url,
-            client_state=encode_state(next_stage),
-            command_id=str(uuid.uuid4()),
-        )
-    except Exception as e:
-        err_str = str(e)
-        if "404" in err_str:
-            logger.warning(f"Command 404 (call ended): {err_str}")
-        elif "422" in err_str:
-            logger.error(f"Command 422 (invalid): {err_str}")
-            _safe_hangup(ccid)
+        body = {
+            "audio_url": audio_url,
+            "client_state": encode_state(next_stage),
+            "command_id": str(uuid.uuid4()),
+        }
+        resp = _telnyx_post(ccid, "playback_start", body)
+        if resp.status_code == 404:
+            logger.warning("playback_start 404 — call already ended")
+        elif resp.status_code == 422:
+            if "90018" in resp.text or "already ended" in resp.text:
+                logger.info("playback_start skipped — call already ended (post-hangup event)")
+            else:
+                logger.error(f"playback_start 422: {resp.text}")
+                _safe_hangup(ccid)
+        elif resp.status_code not in (200, 201):
+            logger.error(f"playback_start error {resp.status_code}: {resp.text}")
         else:
-            logger.error(f"Command error: {err_str}")
+            logger.info(f"playback_start OK → stage={next_stage}")
+    except Exception as exc:
+        logger.error(f"playback_start error: {exc}")
 
 
 def _safe_record_start(ccid: str, next_stage: str) -> None:
     try:
-        client.calls.record_start(
-            call_control_id=ccid,
-            format="mp3",
-            channels="single",
-            record_max_length=10,
-            client_state=encode_state(next_stage),
-            command_id=str(uuid.uuid4()),
-        )
-    except Exception as e:
-        err_str = str(e)
-        if "404" in err_str:
-            logger.warning(f"Command 404 (call ended): {err_str}")
-        elif "422" in err_str:
-            logger.error(f"Command 422 (invalid): {err_str}")
+        body = {
+            "format": "mp3",
+            "channels": "single",
+            "client_state": encode_state(next_stage),
+            "command_id": str(uuid.uuid4()),
+        }
+        resp = _telnyx_post(ccid, "record_start", body)
+        if resp.status_code == 404:
+            logger.warning("record_start 404 — call already ended")
+        elif resp.status_code == 422:
+            logger.error(f"record_start 422: {resp.text}")
             _safe_hangup(ccid)
+        elif resp.status_code not in (200, 201):
+            logger.error(f"record_start error {resp.status_code}: {resp.text}")
         else:
-            logger.error(f"Command error: {err_str}")
+            logger.info(f"record_start OK → stage={next_stage}")
+    except Exception as exc:
+        logger.error(f"record_start error: {exc}")
+
+
+def _safe_transcription_start(ccid: str, next_stage: str) -> None:
+    try:
+        body = {
+            "transcription_engine": "Deepgram",
+            "transcription_tracks": "inbound",
+            "language": "en-US",
+            "client_state": encode_state(next_stage),
+            "command_id": str(uuid.uuid4()),
+        }
+        resp = _telnyx_post(ccid, "transcription_start", body)
+        if resp.status_code == 404:
+            logger.warning("transcription_start 404 — call already ended")
+        elif resp.status_code == 422:
+            logger.error(f"transcription_start 422: {resp.text}")
+        elif resp.status_code not in (200, 201):
+            logger.error(f"transcription_start error {resp.status_code}: {resp.text}")
+        else:
+            logger.info(f"transcription_start OK → stage={next_stage}")
+    except Exception as exc:
+        logger.error(f"transcription_start error: {exc}")
+
+
+async def _delayed_record_stop(ccid: str) -> None:
+    """Wait RECORD_DURATION seconds then explicitly stop recording so
+    call.recording.saved fires mid-call and the flow continues."""
+    await asyncio.sleep(RECORD_DURATION)
+    try:
+        resp = _telnyx_post(ccid, "record_stop", {"command_id": str(uuid.uuid4())})
+        if resp.status_code == 404:
+            logger.info("record_stop 404 — call already ended, skipping")
+        elif resp.status_code not in (200, 201):
+            logger.error(f"record_stop error {resp.status_code}: {resp.text}")
+        else:
+            logger.info("record_stop OK — waiting for call.recording.saved")
+    except Exception as exc:
+        logger.error(f"record_stop error: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -123,8 +176,12 @@ async def webhook(request: Request):
     elif event_type == "call.playback.ended":
         if stage == "Q1_PLAYING":
             _safe_record_start(ccid, "Q1_RECORDING")
+            _safe_transcription_start(ccid, "Q1_RECORDING")
+            asyncio.create_task(_delayed_record_stop(ccid))
         elif stage == "Q2_PLAYING":
             _safe_record_start(ccid, "Q2_RECORDING")
+            _safe_transcription_start(ccid, "Q2_RECORDING")
+            asyncio.create_task(_delayed_record_stop(ccid))
         else:
             logger.info(f"call.playback.ended in unexpected stage: {stage!r}")
 
