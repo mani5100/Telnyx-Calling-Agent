@@ -1,5 +1,6 @@
 import os
 import sys
+import json
 import base64
 import argparse
 from dotenv import load_dotenv
@@ -24,7 +25,7 @@ def main():
     parser.add_argument("target_number")
     args = parser.parse_args()
 
-    client_state = base64.b64encode(b"Q1_PENDING").decode()
+    client_state = base64.b64encode(json.dumps({"stage": "Q1_PENDING"}).encode()).decode()
 
     try:
         client = Telnyx(api_key=TELNYX_API_KEY)

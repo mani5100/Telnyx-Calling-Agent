@@ -20,7 +20,7 @@ QUESTION1_URL = os.environ["QUESTION1_URL"]
 QUESTION2_URL = os.environ["QUESTION2_URL"]
 
 TELNYX_BASE = "https://api.telnyx.com/v2"
-RECORD_DURATION = 5  # seconds per answer recording
+RECORD_DURATION = 2  # seconds per answer recording
 
 # Tracks which (call_control_id, stage) pairs have received a transcript
 _transcript_received: dict[str, set[str]] = {}

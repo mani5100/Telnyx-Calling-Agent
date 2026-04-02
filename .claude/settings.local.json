@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:developers.telnyx.com)",
+      "WebFetch(domain:support.telnyx.com)",
+      "WebFetch(domain:telnyx.mintlify.app)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:telnyx.com)"
+    ]
+  }
+}
