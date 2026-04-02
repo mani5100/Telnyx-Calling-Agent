@@ -24,6 +24,8 @@ RECORD_DURATION = 5  # seconds per answer recording
 
 # Tracks which (call_control_id, stage) pairs have received a transcript
 _transcript_received: dict[str, set[str]] = {}
+# Maps recording_id → Q1/Q2 label (set when call.recording.saved fires)
+_recording_label: dict[str, str] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -175,27 +177,30 @@ async def webhook(request: Request):
             logger.info(f"call.playback.ended in unexpected stage: {stage!r}")
 
     elif event_type == "call.recording.saved":
+        recording_id = payload.get("recording_id", "")
         if stage == "Q1_RECORDING":
-            logger.info(f"Q1 recording saved. recording_id: {payload.get('recording_id')}")
+            _recording_label[recording_id] = "Q1"
+            logger.info(f"Q1 recording saved. recording_id: {recording_id}")
             _safe_playback_start(ccid, QUESTION2_URL, "Q2_PLAYING")
         elif stage == "Q2_RECORDING":
-            logger.info(f"Q2 recording saved. recording_id: {payload.get('recording_id')}")
+            _recording_label[recording_id] = "Q2"
+            logger.info(f"Q2 recording saved. recording_id: {recording_id}")
             asyncio.create_task(_delayed_hangup(ccid))
         else:
             logger.info(f"call.recording.saved in unexpected stage: {stage!r}")
 
     elif event_type == "call.recording.transcription.saved":
-        transcription_text = payload.get("transcription_text", "")
         recording_id = payload.get("recording_id", "")
-        if stage == "Q1_RECORDING":
-            label = "Q1"
-        elif stage == "Q2_RECORDING":
-            label = "Q2"
-        else:
-            logger.warning(f"call.recording.transcription.saved in unexpected stage: {stage!r}")
+        raw_text = payload.get("transcription_text", "")
+        # Strip "Channel N: " prefix added by Telnyx for multi-channel recordings
+        transcript = raw_text.split(": ", 1)[-1] if raw_text.startswith("Channel") else raw_text
+        label = _recording_label.pop(recording_id, None)
+        if not label:
+            logger.warning(f"call.recording.transcription.saved for unknown recording_id={recording_id}")
             return JSONResponse({"status": "ok"})
-        logger.info(f"TRANSCRIPT [{label}] recording_id={recording_id} | {transcription_text}")
-        _transcript_received.setdefault(ccid, set()).add(stage)
+        logger.info(f"TRANSCRIPT [{label}] recording_id={recording_id} | {transcript}")
+        stage_key = "Q1_RECORDING" if label == "Q1" else "Q2_RECORDING"
+        _transcript_received.setdefault(ccid, set()).add(stage_key)
 
     elif event_type == "call.hangup":
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
