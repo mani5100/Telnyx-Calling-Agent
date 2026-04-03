@@ -35,6 +35,8 @@ _recording_label: dict[str, str] = {}
 _call_results: dict[str, dict[str, Classification]] = {}
 # Maps call_control_id → {"Q1": float_ms, "Q2": float_ms}
 _processing_ms: dict[str, dict[str, float]] = {}
+# Maps leg_b_ccid → leg_a_ccid (populated when transfer is dispatched)
+_leg_b_calls: dict[str, str] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -108,6 +110,13 @@ def _safe_transfer(ccid: str, destination: str) -> None:
             logger.error(f"transfer error {resp.status_code}: {resp.text}")
         else:
             logger.info(f"transfer OK → destination={destination}")
+            try:
+                leg_b_ccid = resp.json().get("data", {}).get("call_control_id")
+                if leg_b_ccid:
+                    _leg_b_calls[leg_b_ccid] = ccid
+                    logger.info(f"leg_b registered leg_b_ccid={leg_b_ccid}")
+            except Exception:
+                pass
     except Exception as exc:
         logger.error(f"transfer error: {exc}")
 
@@ -265,6 +274,21 @@ async def webhook(request: Request):
                     asyncio.create_task(_do_transfer(ccid, TRANSFER_DESTINATION))
 
     elif event_type == "call.hangup":
+        # Check if this is a Leg B (transfer destination) hangup
+        if ccid in _leg_b_calls:
+            leg_a_ccid = _leg_b_calls.pop(ccid)
+            hangup_cause = payload.get("hangup_cause", "unknown")
+            if hangup_cause in ("timeout", "user_busy", "call_rejected"):
+                logger.warning(
+                    f"TRANSFER FAILED leg_b_ccid={ccid} leg_a_ccid={leg_a_ccid} "
+                    f"hangup_cause={hangup_cause}"
+                )
+            else:
+                logger.info(
+                    f"TRANSFER leg_b hangup leg_b_ccid={ccid} "
+                    f"hangup_cause={hangup_cause}"
+                )
+            return JSONResponse({"status": "ok"})
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
         received = _transcript_received.pop(ccid, set())
         if "Q1_RECORDING" not in received:
