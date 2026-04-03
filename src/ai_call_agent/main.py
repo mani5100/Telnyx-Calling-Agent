@@ -112,6 +112,10 @@ def _safe_transfer(ccid: str, destination: str) -> None:
         logger.error(f"transfer error: {exc}")
 
 
+async def _do_transfer(ccid: str, destination: str) -> None:
+    _safe_transfer(ccid, destination)
+
+
 def _safe_playback_start(ccid: str, audio_url: str, next_stage: str) -> None:
     try:
         body = {
@@ -249,6 +253,16 @@ async def webhook(request: Request):
         )
         stage_key = "Q1_RECORDING" if label == "Q1" else "Q2_RECORDING"
         _transcript_received.setdefault(ccid, set()).add(stage_key)
+
+        # Dispatch transfer immediately if Q2 just arrived and decision is TRANSFER
+        if label == "Q2":
+            results_now = _call_results.get(ccid, {})
+            q1_now = results_now.get("Q1")
+            q2_now = results_now.get("Q2")
+            if q1_now is not None and q2_now is not None:
+                if q1_now.result == "NO" and q2_now.result == "YES":
+                    logger.info(f"TRANSFER dispatch — qualified lead ccid={ccid}")
+                    asyncio.create_task(_do_transfer(ccid, TRANSFER_DESTINATION))
 
     elif event_type == "call.hangup":
         logger.info(f"Call ended. hangup_cause={payload.get('hangup_cause')} stage={stage}")
