@@ -2,6 +2,7 @@ import asyncio
 import os
 import base64
 import json
+import time
 import uuid
 import logging
 
@@ -11,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ai_call_agent.classifier import classify, Classification
+from ai_call_agent.observability import log_classification, check_alert_thresholds
 
 # ---------------------------------------------------------------------------
 # Startup
@@ -30,6 +32,8 @@ _transcript_received: dict[str, set[str]] = {}
 _recording_label: dict[str, str] = {}
 # Maps call_control_id → {"Q1": Classification, "Q2": Classification}
 _call_results: dict[str, dict[str, Classification]] = {}
+# Maps call_control_id → {"Q1": float_ms, "Q2": float_ms}
+_processing_ms: dict[str, dict[str, float]] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -204,11 +208,15 @@ async def webhook(request: Request):
             logger.warning(f"call.recording.transcription.saved for unknown recording_id={recording_id}")
             return JSONResponse({"status": "ok"})
         logger.info(f"TRANSCRIPT [{label}] recording_id={recording_id} | {transcript}")
+        _t0 = time.perf_counter()
         classification = classify(transcript, label)
+        elapsed_ms = (time.perf_counter() - _t0) * 1000
         _call_results.setdefault(ccid, {})[label] = classification
+        _processing_ms.setdefault(ccid, {})[label] = elapsed_ms
         logger.info(
             f"CLASSIFICATION [{label}] result={classification.result} "
-            f"confidence={classification.confidence} rule={classification.matched_rule}"
+            f"confidence={classification.confidence} rule={classification.matched_rule} "
+            f"ms={elapsed_ms:.3f}"
         )
         stage_key = "Q1_RECORDING" if label == "Q1" else "Q2_RECORDING"
         _transcript_received.setdefault(ccid, set()).add(stage_key)
@@ -221,26 +229,65 @@ async def webhook(request: Request):
         if "Q2_RECORDING" not in received:
             logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid}")
         results = _call_results.pop(ccid, {})
+        ms_map = _processing_ms.pop(ccid, {})
         q1 = results.get("Q1")
         q2 = results.get("Q2")
 
+        # Determine action
         if q1 is None or q2 is None:
+            action = "SKIPPED"
             logger.warning(f"DECISION SKIPPED — missing classification(s) ccid={ccid}")
         elif q1.result == "UNCLEAR" or q2.result == "UNCLEAR":
+            action = "REVIEW_QUEUE"
             logger.info(f"DECISION: REVIEW_QUEUE — unclear answer ccid={ccid}")
         elif q1.confidence == "LOW" and q1.result != "NO":
+            action = "REVIEW_QUEUE"
             logger.info(f"DECISION: REVIEW_QUEUE — Q1 low confidence ccid={ccid}")
         elif q1.result == "YES":
+            action = "DISCARD"
             logger.info(f"DECISION: DISCARD — caller already insured ccid={ccid}")
         elif q1.result == "NO" and q2.result == "NO":
+            action = "DISCARD"
             logger.info(f"DECISION: DISCARD — caller does not own car ccid={ccid}")
         elif q1.result == "NO" and q2.result == "YES":
             action = "TRANSFER"
             if q2.confidence == "LOW":
-                action = "TRANSFER (review: Q2 low confidence)"
+                action = "TRANSFER"  # still transfer, flag via observability
             logger.info(f"DECISION: {action} — qualified lead ccid={ccid}")
         else:
-            logger.info(f"DECISION: REVIEW_QUEUE — unhandled state q1={q1.result} q2={q2.result} ccid={ccid}")
+            action = "REVIEW_QUEUE"
+            logger.info(f"DECISION: REVIEW_QUEUE — unhandled state q1={q1.result if q1 else 'N/A'} q2={q2.result if q2 else 'N/A'} ccid={ccid}")
+
+        # Emit structured JSON log for each question that was classified
+        if q1 is not None:
+            log_classification(
+                call_id=ccid,
+                question="Q1",
+                original_transcript="",  # not stored — logged separately above
+                normalized_transcript=q1.normalized,
+                result=q1.result,
+                confidence=q1.confidence,
+                matched_rule=q1.matched_rule,
+                action=action,
+                processing_ms=ms_map.get("Q1", 0.0),
+            )
+        if q2 is not None:
+            log_classification(
+                call_id=ccid,
+                question="Q2",
+                original_transcript="",
+                normalized_transcript=q2.normalized,
+                result=q2.result,
+                confidence=q2.confidence,
+                matched_rule=q2.matched_rule,
+                action=action,
+                processing_ms=ms_map.get("Q2", 0.0),
+            )
+
+        # Check alert thresholds after every call (acceptable in low-volume dev env)
+        alerts = check_alert_thresholds()
+        for alert in alerts:
+            logger.warning(alert)
 
     else:
         logger.info(f"Unhandled event: {event_type}")
