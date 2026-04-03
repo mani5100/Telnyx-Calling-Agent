@@ -84,6 +84,34 @@ def _safe_hangup(ccid: str) -> None:
         logger.error(f"Hangup error: {exc}")
 
 
+def _safe_transfer(ccid: str, destination: str) -> None:
+    try:
+        body = {
+            "to": destination,
+            "timeout_secs": 30,
+            "command_id": str(uuid.uuid4()),
+        }
+        resp = _telnyx_post(ccid, "transfer", body)
+        if resp.status_code == 422:
+            err = resp.text
+            if "90018" in err or "already ended" in err:
+                logger.info("transfer skipped — call already ended")
+            elif "90034" in err:
+                logger.warning("transfer skipped — call not yet answered")
+            elif "10016" in err:
+                logger.error(f"transfer 422 — invalid destination format: {err}")
+            else:
+                logger.error(f"transfer 422: {err}")
+        elif resp.status_code == 404:
+            logger.warning("transfer 404 — call not found")
+        elif resp.status_code not in (200, 201):
+            logger.error(f"transfer error {resp.status_code}: {resp.text}")
+        else:
+            logger.info(f"transfer OK → destination={destination}")
+    except Exception as exc:
+        logger.error(f"transfer error: {exc}")
+
+
 def _safe_playback_start(ccid: str, audio_url: str, next_stage: str) -> None:
     try:
         body = {
