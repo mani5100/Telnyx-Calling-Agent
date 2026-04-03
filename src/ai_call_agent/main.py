@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ai_call_agent.classifier import classify, Classification
+
 # ---------------------------------------------------------------------------
 # Startup
 # ---------------------------------------------------------------------------
@@ -26,6 +28,8 @@ RECORD_DURATION = 2  # seconds per answer recording
 _transcript_received: dict[str, set[str]] = {}
 # Maps recording_id → Q1/Q2 label (set when call.recording.saved fires)
 _recording_label: dict[str, str] = {}
+# Maps call_control_id → {"Q1": Classification, "Q2": Classification}
+_call_results: dict[str, dict[str, Classification]] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -107,6 +111,7 @@ def _safe_record_start(ccid: str, next_stage: str) -> None:
             "transcription": True,
             "transcription_engine": "deepgram/nova-3",
             "transcription_language": "en-US",
+            "filler_words": True,
             "client_state": encode_state(next_stage),
             "command_id": str(uuid.uuid4()),
         }
@@ -199,6 +204,12 @@ async def webhook(request: Request):
             logger.warning(f"call.recording.transcription.saved for unknown recording_id={recording_id}")
             return JSONResponse({"status": "ok"})
         logger.info(f"TRANSCRIPT [{label}] recording_id={recording_id} | {transcript}")
+        classification = classify(transcript, label)
+        _call_results.setdefault(ccid, {})[label] = classification
+        logger.info(
+            f"CLASSIFICATION [{label}] result={classification.result} "
+            f"confidence={classification.confidence} rule={classification.matched_rule}"
+        )
         stage_key = "Q1_RECORDING" if label == "Q1" else "Q2_RECORDING"
         _transcript_received.setdefault(ccid, set()).add(stage_key)
 
@@ -209,6 +220,27 @@ async def webhook(request: Request):
             logger.warning(f"TRANSCRIPT MISSING [Q1] ccid={ccid}")
         if "Q2_RECORDING" not in received:
             logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid}")
+        results = _call_results.pop(ccid, {})
+        q1 = results.get("Q1")
+        q2 = results.get("Q2")
+
+        if q1 is None or q2 is None:
+            logger.warning(f"DECISION SKIPPED — missing classification(s) ccid={ccid}")
+        elif q1.result == "UNCLEAR" or q2.result == "UNCLEAR":
+            logger.info(f"DECISION: REVIEW_QUEUE — unclear answer ccid={ccid}")
+        elif q1.confidence == "LOW" and q1.result != "NO":
+            logger.info(f"DECISION: REVIEW_QUEUE — Q1 low confidence ccid={ccid}")
+        elif q1.result == "YES":
+            logger.info(f"DECISION: DISCARD — caller already insured ccid={ccid}")
+        elif q1.result == "NO" and q2.result == "NO":
+            logger.info(f"DECISION: DISCARD — caller does not own car ccid={ccid}")
+        elif q1.result == "NO" and q2.result == "YES":
+            action = "TRANSFER"
+            if q2.confidence == "LOW":
+                action = "TRANSFER (review: Q2 low confidence)"
+            logger.info(f"DECISION: {action} — qualified lead ccid={ccid}")
+        else:
+            logger.info(f"DECISION: REVIEW_QUEUE — unhandled state q1={q1.result} q2={q2.result} ccid={ccid}")
 
     else:
         logger.info(f"Unhandled event: {event_type}")
