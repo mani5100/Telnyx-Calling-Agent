@@ -155,7 +155,7 @@ Q2_NO_PATTERNS = [
     re.compile(r"\b(my name is not on the title|it is not in my name|not registered to me)\b", re.IGNORECASE),
     re.compile(r"\b(title is not in my name|registered to my (wife|husband|partner))\b", re.IGNORECASE),
     re.compile(r"\bi am just (a driver|borrowing it|using it)\b", re.IGNORECASE),
-    re.compile(r"\bi just (borrow|use) it (sometimes|occasionally|when i need to)?\b", re.IGNORECASE),
+    re.compile(r"\bi just (borrow|use) it( (sometimes|occasionally|when i need to))?\b", re.IGNORECASE),
     re.compile(r"\bi do not own (a car|it|one)\b", re.IGNORECASE),
 ]
 
@@ -201,6 +201,10 @@ def normalize(text: str) -> str:
     # Step 3: Expand contractions (must happen before punctuation strip)
     for contraction, expansion in CONTRACTIONS.items():
         text = re.sub(r'\b' + re.escape(contraction) + r'\b', expansion, text)
+
+    # Step 3.5: Strip possessives — 's → s (must happen before punctuation strip)
+    # Prevents "husband's" from becoming "husband s" (space breaks patterns)
+    text = re.sub(r"'s\b", "s", text)
 
     # Step 4: Strip punctuation (replace [^\w\s] with space)
     text = re.sub(r'[^\w\s]', ' ', text)
@@ -455,9 +459,8 @@ def classify(text: str, question: str) -> Classification:
         )
 
     # 7d. Both YES and NO signals → UNCLEAR LOW "contradiction"
-    #     Exception: if yes_multi_hit, fall through to 7f so YES_MULTI wins
-    #     (Layer 8 tiebreaker may override this)
-    if any_yes_signal and any_no_signal and not yes_multi_hit:
+    #     Exception: if yes_multi_hit OR no_multi_hit, fall through to 7e/7f
+    if any_yes_signal and any_no_signal and not yes_multi_hit and not no_multi_hit:
         leading = _leading_signal(normalized)
         if leading == "YES":
             return Classification(
