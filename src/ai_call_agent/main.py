@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from ai_call_agent.classifier import classify, Classification
 from ai_call_agent.observability import log_classification, check_alert_thresholds
 from contextlib import asynccontextmanager
-from ai_call_agent.sheets import ensure_header_row
+from ai_call_agent.sheets import ensure_header_row, write_call_row
 
 # ---------------------------------------------------------------------------
 # Startup
@@ -375,6 +375,43 @@ async def webhook(request: Request):
         alerts = check_alert_thresholds()
         for alert in alerts:
             logger.warning(alert)
+
+        # Build 15-column Sheets row and dispatch background write (C2, C3, C18)
+        from datetime import datetime, timezone
+        from ai_call_agent.observability import compute_flags
+        q1_flags_list = compute_flags(
+            result=q1.result if q1 else "",
+            confidence=q1.confidence if q1 else "",
+            matched_rule=q1.matched_rule if q1 else "",
+            action=action,
+            original_transcript=transcripts.get("Q1", ""),
+        ) if q1 else []
+        q2_flags_list = compute_flags(
+            result=q2.result if q2 else "",
+            confidence=q2.confidence if q2 else "",
+            matched_rule=q2.matched_rule if q2 else "",
+            action=action,
+            original_transcript=transcripts.get("Q2", ""),
+        ) if q2 else []
+        all_flags = list(dict.fromkeys(q1_flags_list + q2_flags_list))
+        sheets_row = [
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ccid,
+            meta.get("from", ""),
+            meta.get("to", ""),
+            transcripts.get("Q1", ""),
+            q1.result if q1 else "",
+            q1.confidence if q1 else "",
+            q1.matched_rule if q1 else "",
+            transcripts.get("Q2", ""),
+            q2.result if q2 else "",
+            q2.confidence if q2 else "",
+            q2.matched_rule if q2 else "",
+            action,
+            payload.get("hangup_cause", ""),
+            ",".join(all_flags),
+        ]
+        asyncio.create_task(write_call_row(sheets_row))
 
     else:
         logger.info(f"Unhandled event: {event_type}")
