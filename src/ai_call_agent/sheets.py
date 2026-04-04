@@ -66,3 +66,46 @@ async def ensure_header_row() -> None:
             logger.info("Google Sheet header row OK")
     except Exception as exc:
         logger.error("ensure_header_row failed: %s", exc)
+
+
+# In-memory deduplication set — keyed by call_id (C14)
+_written_call_ids: set[str] = set()
+
+
+async def write_call_row(row: list) -> None:
+    """Append a 15-element row to the first worksheet tab.
+
+    Deduplicates by call_id (row[1]). Suppresses all exceptions and
+    falls back to structured ERROR log — never propagates (C15).
+    """
+    call_id = row[1] if len(row) > 1 else ""
+    if call_id in _written_call_ids:
+        logger.warning("SHEETS_DUPLICATE suppressed call_id=%s", call_id)
+        return
+    try:
+        agc = await agcm.authorize()
+        sh = await agc.open_by_key(os.environ["GOOGLE_SHEET_ID"])
+        ws = await sh.get_worksheet(0)
+        await ws.append_row(
+            row,
+            value_input_option="USER_ENTERED",
+            insert_data_option="INSERT_ROWS",
+        )
+        _written_call_ids.add(call_id)
+        logger.info("SHEETS_WRITE_OK call_id=%s", call_id)
+    except Exception as exc:
+        # Attempt to extract HTTP status for non-retryable errors
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (400, 401, 403, 404):
+            logger.error(
+                "SHEETS_WRITE_FAILED non-retryable HTTP %s call_id=%s error=%s",
+                status,
+                call_id,
+                exc,
+            )
+        else:
+            logger.error(
+                "SHEETS_WRITE_FAILED row=%s error=%s",
+                __import__("json").dumps([str(v) for v in row]),
+                exc,
+            )
