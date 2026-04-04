@@ -39,6 +39,8 @@ _processing_ms: dict[str, dict[str, float]] = {}
 _leg_b_calls: dict[str, str] = {}
 # Maps call_control_id → {"Q1": raw_transcript, "Q2": raw_transcript}
 _original_transcripts: dict[str, dict[str, str]] = {}
+# Maps call_control_id → {"from": str, "to": str}
+_call_meta: dict[str, dict[str, str]] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -214,7 +216,10 @@ async def webhook(request: Request):
     stage = state.get("stage", "")
 
     if event_type == "call.initiated":
-        logger.info("call.initiated received")
+        from_number = (payload.get("from") or {}).get("phone_number", "") if isinstance(payload.get("from"), dict) else payload.get("from", "")
+        to_number = payload.get("to", "")
+        _call_meta[ccid] = {"from": from_number or "", "to": to_number or ""}
+        logger.info(f"call.initiated from={from_number} to={to_number}")
 
     elif event_type == "call.answered":
         _safe_playback_start(ccid, QUESTION1_URL, "Q1_PLAYING")
@@ -301,6 +306,7 @@ async def webhook(request: Request):
         results = _call_results.pop(ccid, {})
         ms_map = _processing_ms.pop(ccid, {})
         transcripts = _original_transcripts.pop(ccid, {})
+        meta = _call_meta.pop(ccid, {})
         q1 = results.get("Q1")
         q2 = results.get("Q2")
 
