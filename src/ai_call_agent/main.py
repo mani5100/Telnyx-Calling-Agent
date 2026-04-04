@@ -23,6 +23,8 @@ TELNYX_API_KEY = os.environ["TELNYX_API_KEY"]
 QUESTION1_URL = os.environ["QUESTION1_URL"]
 QUESTION2_URL = os.environ["QUESTION2_URL"]
 TRANSFER_DESTINATION = os.environ["TRANSFER_DESTINATION"]
+GOOGLE_SHEETS_CREDENTIALS = os.environ["GOOGLE_SHEETS_CREDENTIALS"]
+GOOGLE_SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
 
 TELNYX_BASE = "https://api.telnyx.com/v2"
 RECORD_DURATION = 2  # seconds per answer recording

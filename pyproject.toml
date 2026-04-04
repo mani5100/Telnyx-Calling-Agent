@@ -13,6 +13,8 @@ dependencies = [
     "telnyx==4.88.1",
     "python-dotenv>=1.0.0",
     "httpx>=0.27.0",
+    "gspread>=6.0,<7",
+    "gspread-asyncio>=2.0",
 ]
 
 [project.scripts]
