@@ -37,6 +37,8 @@ _call_results: dict[str, dict[str, Classification]] = {}
 _processing_ms: dict[str, dict[str, float]] = {}
 # Maps leg_b_ccid → leg_a_ccid (populated when transfer is dispatched)
 _leg_b_calls: dict[str, str] = {}
+# Maps call_control_id → {"Q1": raw_transcript, "Q2": raw_transcript}
+_original_transcripts: dict[str, dict[str, str]] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -255,6 +257,7 @@ async def webhook(request: Request):
         elapsed_ms = (time.perf_counter() - _t0) * 1000
         _call_results.setdefault(ccid, {})[label] = classification
         _processing_ms.setdefault(ccid, {})[label] = elapsed_ms
+        _original_transcripts.setdefault(ccid, {})[label] = transcript
         logger.info(
             f"CLASSIFICATION [{label}] result={classification.result} "
             f"confidence={classification.confidence} rule={classification.matched_rule} "
@@ -297,6 +300,7 @@ async def webhook(request: Request):
             logger.warning(f"TRANSCRIPT MISSING [Q2] ccid={ccid}")
         results = _call_results.pop(ccid, {})
         ms_map = _processing_ms.pop(ccid, {})
+        transcripts = _original_transcripts.pop(ccid, {})
         q1 = results.get("Q1")
         q2 = results.get("Q2")
 
@@ -330,7 +334,7 @@ async def webhook(request: Request):
             log_classification(
                 call_id=ccid,
                 question="Q1",
-                original_transcript="",  # not stored — logged separately above
+                original_transcript=transcripts.get("Q1", ""),
                 normalized_transcript=q1.normalized,
                 result=q1.result,
                 confidence=q1.confidence,
@@ -342,7 +346,7 @@ async def webhook(request: Request):
             log_classification(
                 call_id=ccid,
                 question="Q2",
-                original_transcript="",
+                original_transcript=transcripts.get("Q2", ""),
                 normalized_transcript=q2.normalized,
                 result=q2.result,
                 confidence=q2.confidence,
