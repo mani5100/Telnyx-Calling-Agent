@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 
 from ai_call_agent.classifier import classify, Classification
 from ai_call_agent.observability import log_classification, check_alert_thresholds
+from contextlib import asynccontextmanager
+from ai_call_agent.sheets import ensure_header_row
 
 # ---------------------------------------------------------------------------
 # Startup
@@ -47,7 +49,13 @@ _call_meta: dict[str, dict[str, str]] = {}
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app):
+    await ensure_header_row()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 # ---------------------------------------------------------------------------
