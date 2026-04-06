@@ -7,7 +7,7 @@ import logging
 import os
 
 import gspread_asyncio
-from google.oauth2.service_account import Credentials
+from google.oauth2.credentials import Credentials
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +33,13 @@ SHEET_HEADERS = [
 
 
 def _get_credentials() -> Credentials:
-    """Load service account credentials from GOOGLE_SHEETS_CREDENTIALS env var."""
+    """Load OAuth2 user credentials from GOOGLE_SHEETS_CREDENTIALS env var.
+
+    The env var must contain the authorized user JSON produced by running
+    `gspread.oauth()` locally once (see .env.example for format).
+    """
     creds_dict = json.loads(os.environ["GOOGLE_SHEETS_CREDENTIALS"])
-    return Credentials.from_service_account_info(creds_dict, scopes=SCOPES)
+    return Credentials.from_authorized_user_info(creds_dict, scopes=SCOPES)
 
 
 # Single AsyncioGspreadClientManager for the entire application lifetime (C12)

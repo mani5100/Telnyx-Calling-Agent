@@ -29,7 +29,7 @@ GOOGLE_SHEETS_CREDENTIALS = os.environ["GOOGLE_SHEETS_CREDENTIALS"]
 GOOGLE_SHEET_ID = os.environ["GOOGLE_SHEET_ID"]
 
 TELNYX_BASE = "https://api.telnyx.com/v2"
-RECORD_DURATION = 2  # seconds per answer recording
+RECORD_DURATION = 5  # seconds per answer recording
 
 # Tracks which (call_control_id, stage) pairs have received a transcript
 _transcript_received: dict[str, set[str]] = {}
