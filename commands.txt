@@ -1,0 +1,11 @@
+For running server
+uv run uvicorn ai_call_agent.main:app --host 0.0.0.0 --port 8000 --reload
+
+expose this port to ngrok
+and get the webhook 
+https://4891-2404-3100-1889-8e87-15c2-753e-555c-e124.ngrok-free.app/
+
+"Webhook"+"/webhook" Add this in .env and set it in telnyx voice chat
+
+Open the terminal and activate virtual env and run this:
+python -m ai_call_agent.dialer +16306341604
