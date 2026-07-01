@@ -38,6 +38,30 @@ def get_daily_metrics(day: str | None = None) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# SLA and KPI tracking
+# ---------------------------------------------------------------------------
+
+def record_ttfa(call_id: str, start_time: float, end_time: float) -> None:
+    """Log the Time To First Audio (TTFA). SLA < 1.5s."""
+    delta_ms = (end_time - start_time) * 1000
+    logger.info(f"TTFA call_id={call_id} duration_ms={delta_ms:.2f}")
+
+
+def record_tat(recording_id: str, start_time: float, end_time: float) -> None:
+    """Log the Transcription Turnaround Time (TAT)."""
+    delta_ms = (end_time - start_time) * 1000
+    logger.info(f"TAT recording_id={recording_id} duration_ms={delta_ms:.2f}")
+
+
+def record_sheets_attempt() -> None:
+    record_metric("sheets_write_attempt")
+
+
+def record_sheets_failure() -> None:
+    record_metric("sheets_write_failure")
+
+
+# ---------------------------------------------------------------------------
 # Human review flag logic
 # ---------------------------------------------------------------------------
 # Spec §Phase 3 — 4 conditions that emit human_review flag:
@@ -188,5 +212,15 @@ def check_alert_thresholds() -> list[str]:
             f"ALERT: contradiction_rate={contradiction_rate:.1%} > 5% "
             f"({contradiction}/{total}) — callers hedging or script changed"
         )
+
+    sheets_attempts = metrics.get("sheets_write_attempt", 0)
+    sheets_failures = metrics.get("sheets_write_failure", 0)
+    if sheets_attempts > 0:
+        failure_rate = sheets_failures / sheets_attempts
+        if failure_rate > 0.05:
+            alerts.append(
+                f"ALERT (api_quota_alert): Google Sheets API failure rate={failure_rate:.1%} > 5% "
+                f"({sheets_failures}/{sheets_attempts})"
+            )
 
     return alerts

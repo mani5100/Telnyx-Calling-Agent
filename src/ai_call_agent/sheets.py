@@ -9,6 +9,8 @@ import os
 import gspread_asyncio
 from google.oauth2.credentials import Credentials
 
+from ai_call_agent.observability import record_sheets_attempt, record_sheets_failure
+
 logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
@@ -86,6 +88,9 @@ async def write_call_row(row: list) -> None:
     if call_id in _written_call_ids:
         logger.warning("SHEETS_DUPLICATE suppressed call_id=%s", call_id)
         return
+
+    record_sheets_attempt()
+
     try:
         agc = await agcm.authorize()
         sh = await agc.open_by_key(os.environ["GOOGLE_SHEET_ID"])
@@ -98,6 +103,7 @@ async def write_call_row(row: list) -> None:
         _written_call_ids.add(call_id)
         logger.info("SHEETS_WRITE_OK call_id=%s", call_id)
     except Exception as exc:
+        record_sheets_failure()
         # Attempt to extract HTTP status for non-retryable errors
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status in (400, 401, 403, 404):

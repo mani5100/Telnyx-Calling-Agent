@@ -12,7 +12,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from ai_call_agent.classifier import classify, Classification
-from ai_call_agent.observability import log_classification, check_alert_thresholds
+from ai_call_agent.observability import (
+    log_classification, check_alert_thresholds,
+    record_ttfa, record_tat
+)
 from contextlib import asynccontextmanager
 from ai_call_agent.sheets import ensure_header_row, write_call_row
 
@@ -45,6 +48,8 @@ _leg_b_calls: dict[str, str] = {}
 _original_transcripts: dict[str, dict[str, str]] = {}
 # Maps call_control_id → {"from": str, "to": str}
 _call_meta: dict[str, dict[str, str]] = {}
+# Maps recording_id → time.perf_counter() for TAT tracking
+_recording_times: dict[str, float] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -56,6 +61,20 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+
+@app.middleware("http")
+async def webhook_latency_middleware(request: Request, call_next):
+    start_time = time.perf_counter()
+    response = await call_next(request)
+    duration_ms = (time.perf_counter() - start_time) * 1000
+
+    if request.url.path == "/webhook" and request.method == "POST":
+        if duration_ms > 1500:
+            logger.error(f"sla_breach_critical: webhook processed in {duration_ms:.2f}ms")
+        elif duration_ms > 200:
+            logger.warning(f"latency_warning: webhook processed in {duration_ms:.2f}ms")
+    
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -232,7 +251,10 @@ async def webhook(request: Request):
         logger.info(f"call.initiated from={from_number} to={to_number}")
 
     elif event_type == "call.answered":
+        start_time = time.perf_counter()
         _safe_playback_start(ccid, QUESTION1_URL, "Q1_PLAYING")
+        end_time = time.perf_counter()
+        record_ttfa(ccid, start_time, end_time)
 
     elif event_type == "call.playback.ended":
         if stage == "Q1_PLAYING":
@@ -246,6 +268,7 @@ async def webhook(request: Request):
 
     elif event_type == "call.recording.saved":
         recording_id = payload.get("recording_id", "")
+        _recording_times[recording_id] = time.perf_counter()
         if stage == "Q1_RECORDING":
             _recording_label[recording_id] = "Q1"
             logger.info(f"Q1 recording saved. recording_id: {recording_id}")
@@ -259,6 +282,9 @@ async def webhook(request: Request):
 
     elif event_type == "call.recording.transcription.saved":
         recording_id = payload.get("recording_id", "")
+        if recording_id in _recording_times:
+            start_time = _recording_times.pop(recording_id)
+            record_tat(recording_id, start_time, time.perf_counter())
         raw_text = payload.get("transcription_text", "")
         # Strip "Channel N: " prefix added by Telnyx for multi-channel recordings
         transcript = raw_text.split(": ", 1)[-1] if raw_text.startswith("Channel") else raw_text
